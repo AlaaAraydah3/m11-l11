@@ -110,6 +110,27 @@ Open a PR within your fork. The PR description must include:
 
 ---
 
+## Observability
+
+The M11 backend declares three Prometheus metric families in `api/observability.py`:
+
+- **`requests_total`** (Counter, labels: `path`, `status`): counts every HTTP
+  request by route path and response status code, giving a clear picture of
+  traffic volume and error rates per endpoint.
+
+- **`request_latency_seconds`** (Histogram, label: `path`): measures end-to-end
+  request latency using the default Prometheus latency buckets
+  (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0,
+  7.5, 10.0 seconds). These buckets cover the full range from fast cached
+  responses to slow cold-start RAG calls (~10 s).
+
+- **`inflight_requests`** (Gauge, no labels): tracks the number of requests
+  currently being processed, useful for detecting concurrency spikes.
+
+To read the metrics, curl the `/metrics` endpoint:
+`curl -L http://localhost:8000/metrics`
+The response is plain-text Prometheus exposition format with `# HELP` and
+`# TYPE` lines followed by the current sample values.
 ## License
 
 This repository is provided for educational use only. See [LICENSE](LICENSE) for terms.

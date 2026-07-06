@@ -22,30 +22,46 @@ import json
 import os
 import sys
 
+import httpx
 
 API_URL = os.environ.get("API_URL", "http://localhost:8000")
 
 
-def score_grounding(response: dict, candidate_ids) -> bool:
+def score_grounding(response: dict, candidate_ids: set) -> bool:
     """Return True iff `response` is grounded per the Lab smoke methodology.
 
     `response` is the JSON body returned by POST /rag/answer.
     `candidate_ids` is the set of chunk_ids returned for the same question.
     """
-    # TODO: implement per the methodology paragraph above.
-    # Both conditions must hold:
-    #   (a) at least one citation is present
-    #   (b) every cited chunk_id is in the candidate set
-    raise NotImplementedError
+    citations = response.get("citations", [])
+    # (a) at least one citation
+    if len(citations) < 1:
+        return False
+    # (b) every cited chunk_id is in the candidate set
+    for citation in citations:
+        if citation["chunk_id"] not in candidate_ids:
+            return False
+    return True
 
 
 def evaluate_question(question: dict) -> bool:
     """Issue one POST /rag/answer; return True iff the response is grounded."""
-    # TODO: POST to /rag/answer with the question + k from the fixture.
-    # Use a generous timeout -- /rag/answer cold-cache can take ~10 s.
-    # Read the candidate set from the response body's `retrieved` field.
-    # Call score_grounding(response_body, candidate_ids).
-    raise NotImplementedError
+    payload = {
+        "question": question["question"],
+        "k": question.get("k", 4),
+    }
+    response = httpx.post(
+        f"{API_URL}/rag/answer",
+        json=payload,
+        timeout=60.0,
+    )
+    response.raise_for_status()
+    body = response.json()
+
+    # Read candidate set from the `retrieved` field on the response body
+    candidate_ids = {chunk["chunk_id"] for chunk in body.get("retrieved", [])}
+
+    return score_grounding(body, candidate_ids)
 
 
 def main() -> int:
@@ -54,9 +70,21 @@ def main() -> int:
     with open(fixture_path) as fh:
         questions = json.load(fh)
 
-    # TODO: iterate `questions`, call evaluate_question on each, print PASS or
-    # FAIL per question, return 0 iff every question is grounded, else 1.
-    raise NotImplementedError
+    all_pass = True
+    for q in questions:
+        try:
+            grounded = evaluate_question(q)
+        except Exception as exc:
+            print(f"FAIL  {q['question_id']}: error — {exc}")
+            all_pass = False
+            continue
+
+        status = "PASS" if grounded else "FAIL"
+        print(f"{status}  {q['question_id']}: {q['question']}")
+        if not grounded:
+            all_pass = False
+
+    return 0 if all_pass else 1
 
 
 if __name__ == "__main__":

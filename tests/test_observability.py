@@ -1,37 +1,77 @@
-"""YOUR tests for the observability layer.
-
-Per the lab guide, write at least 3 substantive tests, each with at least
-1 assertion. The autograder enforces only the structure (3+ test functions,
-each with an `assert` and a non-stub body); the specific behaviors you
-choose to verify are up to you.
-
-You name the tests, you decide what to assert, you choose the test
-strategy (TestClient + header inspection? caplog + log parsing?
-/metrics scrape + counter delta?). The placeholders below show one
-possible split (one test per middleware), but you are free to pick any
-three behaviors that exercise meaningful properties of your
-instrumentation -- e.g. test that the request-id flows across two
-sequential requests with distinct ids, test that the metrics counter
-reflects a 500 response status correctly, test that the structured log
-line carries the X-Request-ID matching the response header.
-
-The autograder does not import your test function names; rename them
-freely.
-"""
+"""Tests for the observability layer — request-id, structured logging, metrics."""
+import json
+import logging
 
 import pytest
+from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
+
+from api.main import app
+
+client = TestClient(app, raise_server_exceptions=False)
 
 
-def test_one():
-    # TODO: write a meaningful test of your observability layer here.
-    pytest.fail("Not implemented -- write your test here")
+def test_request_id_header_is_set():
+    """X-Request-ID header must be present and at least 8 characters long."""
+    response = client.get("/healthz")
+    assert "x-request-id" in response.headers
+    assert len(response.headers["x-request-id"]) >= 8
 
 
-def test_two():
-    # TODO: write a meaningful test of your observability layer here.
-    pytest.fail("Not implemented -- write your test here")
+def test_request_id_is_unique_across_requests():
+    """Each request must receive a distinct request-id."""
+    r1 = client.get("/healthz")
+    r2 = client.get("/healthz")
+    id1 = r1.headers["x-request-id"]
+    id2 = r2.headers["x-request-id"]
+    assert id1 != id2
 
 
-def test_three():
-    # TODO: write a meaningful test of your observability layer here.
-    pytest.fail("Not implemented -- write your test here")
+def test_structured_log_contains_required_keys(caplog):
+    """Structured log line must parse as JSON and contain the four required keys."""
+    with caplog.at_level(logging.INFO, logger="m11.api"):
+        client.get("/healthz")
+
+    json_lines = []
+    for record in caplog.records:
+        try:
+            parsed = json.loads(record.getMessage())
+            json_lines.append(parsed)
+        except (json.JSONDecodeError, ValueError):
+            continue
+
+    assert len(json_lines) >= 1, "No JSON log lines emitted"
+    log = json_lines[-1]
+    for key in ("request_id", "path", "status", "latency_ms"):
+        assert key in log, f"Missing key '{key}' in log line"
+
+
+def test_structured_log_request_id_matches_header(caplog):
+    """The request_id in the log must match the X-Request-ID response header."""
+    with caplog.at_level(logging.INFO, logger="m11.api"):
+        response = client.get("/healthz")
+
+    header_id = response.headers["x-request-id"]
+
+    matched = any(
+        json.loads(record.getMessage()).get("request_id") == header_id
+        for record in caplog.records
+        if _is_json(record.getMessage())
+    )
+    assert matched, f"No log line found with request_id matching header '{header_id}'"
+
+
+def _is_json(s):
+    try:
+        json.loads(s)
+        return True
+    except (json.JSONDecodeError, ValueError):
+        return False
+def test_metrics_counter_increments():
+    """requests_total counter must increment after a request."""
+    from api.observability import requests_total
+
+    before = requests_total.labels(path="/healthz", status="200")._value.get()
+    client.get("/healthz")
+    after = requests_total.labels(path="/healthz", status="200")._value.get()
+    assert after > before, "requests_total did not increment after request"
